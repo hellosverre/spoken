@@ -255,7 +255,7 @@ export class CallSession {
   private greetAll = ""; // everything said before our opening (welcome message, menu)
   private menuTries = 0;
   private openInstruction?: { text: string; turns: number }; // the user's latest typed instruction
-  private lastPartialAt = 0; // last partial transcript while waiting to open
+  private lastPartialAt = 0; // last partial transcript (opening wait, speculation, silence nudge)
   private announceMode = false; // a recording played (or we pressed a menu key): wait for a person
   private ended = false;
   private endTag?: { outcome: Outcome; summary: string };
@@ -912,8 +912,6 @@ export class CallSession {
   }
 
   /** A partial that stops changing means the callee probably finished: start thinking now. */
-  private lastPartialAt = 0;
-
   private onPartial(text: string) {
     this.lastPartialAt = Date.now();
     if (this.holdTimer) { clearTimeout(this.holdTimer); this.holdTimer = undefined; } // they kept talking
