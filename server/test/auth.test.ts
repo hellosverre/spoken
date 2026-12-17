@@ -37,6 +37,22 @@ describe("OTP", () => {
     expect(await auth.resolve(`Bearer ${v.value.token}`)).toBeNull();
   });
 
+  test("sweep forgets expired codes and stale limiter keys, keeps live ones", async () => {
+    const { auth, tick } = rig();
+    await auth.start("91234567", "1.1.1.1");
+    expect(auth.pending).toEqual({ codes: 1, limiterKeys: 2 });
+    tick(CODE_TTL_MS - 1);
+    auth.sweep();
+    expect(auth.pending).toEqual({ codes: 1, limiterKeys: 2 }); // code still valid, IP window still open
+    tick(2);
+    auth.sweep();
+    expect(auth.pending.codes).toBe(0); // the phone's 10 min window is over too
+    expect(auth.pending.limiterKeys).toBe(1); // the IP's hour is not
+    tick(3600_000);
+    auth.sweep();
+    expect(auth.pending).toEqual({ codes: 0, limiterKeys: 0 });
+  });
+
   test("a code works once", async () => {
     const { auth, code } = rig();
     await auth.start(PHONE, "ip");

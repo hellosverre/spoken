@@ -22,7 +22,7 @@ import { lookup } from "./directory.ts";
 import { createLlm } from "./llm/index.ts";
 import type { LlmProvider, TaskForLlm } from "./llm/types.ts";
 import { EMERGENCY_ALTERNATIVE, checkGoal, checkNumber, disclosureLine, ensureDisclosure } from "./safety.ts";
-import { calls, profile as defaultProfile, purge, setProfile, takeCallSlot, tasks } from "./store.ts";
+import { calls, canTakeCallSlots, profile as defaultProfile, purge, setProfile, takeCallSlots, tasks } from "./store.ts";
 import { FallbackDb, isDeviceId, type Db } from "./db.ts";
 import { createAuth, type Auth } from "./auth.ts";
 import { audioHub } from "./call/audio-hub.ts";
@@ -70,6 +70,16 @@ const isPublic = (req: Request) => req.headers.has("cf-connecting-ip");
 
 // Per-IP limits on the routes that spend LLM or ElevenLabs credit.
 const hits = new Map<string, number[]>();
+/** The longest window any limiter in this file uses; older hits can never count again. */
+const LONGEST_WINDOW_MS = 60 * 60_000;
+
+/** Drops limiter keys with no hit inside the longest window, so one-off IPs don't pile up for the server's lifetime. */
+export function sweepLimits(now = Date.now()) {
+  for (const m of [hits, passFails]) {
+    for (const [key, ts] of m) if (!ts.some((t) => now - t < LONGEST_WINDOW_MS)) m.delete(key);
+  }
+}
+
 function overLimit(key: string, max: number, windowMs: number): boolean {
   const now = Date.now();
   const recent = (hits.get(key) ?? []).filter((t) => now - t < windowMs);
@@ -178,7 +188,7 @@ export function createApp(llm: LlmProvider = createLlm(), db: Db = new FallbackD
 
   const inbound = createInbound(llm, db);
   void llm.warm?.(); // open the LLM connection before the first call
-  setInterval(() => purge(), 60_000).unref?.();
+  setInterval(() => { purge(); sweepLimits(); auth.sweep(); }, 60_000).unref?.();
 
   async function createTask(req: Request) {
     const v = validTask(await body(req));
@@ -291,9 +301,8 @@ export function createApp(llm: LlmProvider = createLlm(), db: Db = new FallbackD
         return err(402, `Telnyx-saldoen er for lav ($${bal.toFixed(2)}, minst $${config.minBalanceUsd.toFixed(2)} trengs). Fyll på før neste samtale.`);
       }
     }
-    if (!takeCallSlot(userKey(req, server), config.maxCallsPerDay)) return err(429, `Maks ${config.maxCallsPerDay} samtaler per dag.`);
-    if (!takeCallSlot(acctKey(req), config.maxCallsPerDay)) return err(429, `Maks ${config.maxCallsPerDay} samtaler per dag.`);
-    if (real && !takeCallSlot(`real:${acctKey(req)}`, REAL_CALLS_PER_ACCOUNT_DAY)) return err(429, `Maks ${REAL_CALLS_PER_ACCOUNT_DAY} ekte samtaler per dag.`);
+    const slotErr = takeSlots(req, server, real, 1);
+    if (slotErr) return slotErr;
 
     // The call language can still be changed on the plan screen (POST …/start {callLang}).
     if (b.callLang === "no" || b.callLang === "en") t.plan.callLang = b.callLang;
@@ -329,6 +338,16 @@ export function createApp(llm: LlmProvider = createLlm(), db: Db = new FallbackD
     return json({ callId, mode, ...(pass === "wrong" ? { passcode: "wrong" } : {}) });
   }
 
+  /** Counts `count` calls against the IP, the account and (real calls) the account's real-call cap, all or none. */
+  function takeSlots(req: Request, server: Server<WsData>, real: boolean, count: number): Response | undefined {
+    const base = [{ user: userKey(req, server), max: config.maxCallsPerDay }, { user: acctKey(req), max: config.maxCallsPerDay }];
+    const realCap = { user: `real:${acctKey(req)}`, max: REAL_CALLS_PER_ACCOUNT_DAY };
+    if (takeCallSlots(real ? [...base, realCap] : base, count)) return undefined;
+    return canTakeCallSlots(base, count)
+      ? err(429, `Maks ${REAL_CALLS_PER_ACCOUNT_DAY} ekte samtaler per dag.`)
+      : err(429, `Maks ${config.maxCallsPerDay} samtaler per dag.`);
+  }
+
   /** Compare: 2–3 info-only calls at once. Same checks as startCall, applied to every leg. */
   async function startCompare(req: Request, server: Server<WsData>) {
     const b = await body(req);
@@ -356,10 +375,8 @@ export function createApp(llm: LlmProvider = createLlm(), db: Db = new FallbackD
       if (bad) return err(403, "Dette nummeret er ikke på CALL_ALLOWLIST for ekte samtaler.");
     }
     if (overLimit(`compare:${userKey(req, server)}`, 6, 10 * 60_000)) return err(429, "For mange sammenligninger. Vent litt og prøv igjen.");
-    for (const _ of targets) {
-      if (!takeCallSlot(userKey(req, server), config.maxCallsPerDay) || !takeCallSlot(acctKey(req), config.maxCallsPerDay)) return err(429, `Maks ${config.maxCallsPerDay} samtaler per dag.`);
-      if (real && !takeCallSlot(`real:${acctKey(req)}`, REAL_CALLS_PER_ACCOUNT_DAY)) return err(429, `Maks ${REAL_CALLS_PER_ACCOUNT_DAY} ekte samtaler per dag.`);
-    }
+    const slotErr = takeSlots(req, server, real, targets.length);
+    if (slotErr) return slotErr;
 
     const profile = await profileFor(deviceOf(req));
     const callLang = v.callLang ?? callLangFor(v.text, config.callLang);
