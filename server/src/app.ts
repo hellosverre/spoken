@@ -712,7 +712,9 @@ const WEB_DIST = resolve(process.env.WEB_DIST ?? (existsSync(join(import.meta.di
 async function webFile(path: string): Promise<Response | undefined> {
   const index = Bun.file(join(WEB_DIST, "index.html"));
   if (!(await index.exists())) return undefined;
-  const target = resolve(WEB_DIST, "." + decodeURIComponent(path));
+  let decoded: string;
+  try { decoded = decodeURIComponent(path); } catch { decoded = "/"; } // a stray «%» is a deep link to nothing, not a 500
+  const target = resolve(WEB_DIST, "." + decoded);
   if (target.startsWith(WEB_DIST + "/") && !target.endsWith("/")) {
     const f = Bun.file(target);
     if (await f.exists()) {
