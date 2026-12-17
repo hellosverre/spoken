@@ -20,7 +20,9 @@ test("-ten and -ti numbers map to each other", () => {
 
 test("only unsure numbers get a hint; times are left alone", () => {
   expect(numberHint([{ text: "15.", confidence: 0.41 }])).toBe("⟨uklart tall: 15 eller 50⟩");
-  expect(numberHint([{ text: "femti", confidence: 0.5 }])).toBe("⟨uklart tall: 50 eller 15⟩");
+  expect(numberHint([{ text: "femti", confidence: 0.4 }])).toBe("⟨uklart tall: 50 eller 15⟩");
+  // NUMBER_SURE is 0.45 (38be932): 0.5 is sure enough on a clear line, no 15/50 check.
+  expect(numberHint([{ text: "femti", confidence: 0.5 }])).toBe("");
   expect(numberHint([{ text: "15.", confidence: 0.95 }])).toBe("");
   expect(numberHint([{ text: "12.17", confidence: 0.3 }])).toBe("");
   expect(numberHint([{ text: "kroner", confidence: 0.3 }])).toBe("");
