@@ -186,6 +186,19 @@ export function createAuth(db: Db, opts: { sms?: SmsSender; now?: () => number }
       return { ok: true, value: null };
     },
 
+    /** Forgets expired codes and limiter keys with no recent hit (called every minute by the app). */
+    sweep() {
+      const t = now();
+      for (const [phone, c] of codes) if (c.expires <= t) codes.delete(phone);
+      for (const [key, ts] of hits) {
+        const windowMs = key.startsWith("phone:") ? PER_PHONE.windowMs : PER_IP.windowMs;
+        if (!ts.some((x) => t - x < windowMs)) hits.delete(key);
+      }
+    },
+
+    /** How many codes and limiter keys are held in memory (for tests). */
+    get pending() { return { codes: codes.size, limiterKeys: hits.size }; },
+
     async logout(authorization: string | null): Promise<void> {
       const m = authorization?.match(/^Bearer\s+([\w-]{20,100})$/i);
       if (m) await db.deleteSession(sha256(m[1]!));

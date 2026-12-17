@@ -31,20 +31,44 @@ export function setProfile(p: Profile) { profile = p; }
 
 const daily = new Map<string, { day: string; n: number }>();
 
+/** The calendar day in Oslo: the daily cap resets at Norwegian midnight, not at 00:00 UTC. */
+export function osloDay(at = Date.now()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Oslo", year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+}
+
 /** Counts a call for this user today; false if over the limit. */
-export function takeCallSlot(user: string, max: number): boolean {
-  const day = new Date().toISOString().slice(0, 10);
-  const d = daily.get(user);
-  if (!d || d.day !== day) { daily.set(user, { day, n: 1 }); return true; }
-  if (d.n >= max) return false;
-  d.n++;
+export function takeCallSlot(user: string, max: number, now = Date.now()): boolean {
+  return takeCallSlots([{ user, max }], 1, now);
+}
+
+/**
+ * Takes `count` calls from every bucket, or from none: a start refused by one limit
+ * (the account's, or the last leg of a compare) must not burn the others' slots.
+ */
+export function takeCallSlots(buckets: { user: string; max: number }[], count = 1, now = Date.now()): boolean {
+  if (!canTakeCallSlots(buckets, count, now)) return false;
+  const day = osloDay(now);
+  for (const b of buckets) daily.set(b.user, { day, n: usedToday(b.user, day) + count });
   return true;
+}
+
+/** Whether takeCallSlots would succeed, without counting anything. */
+export function canTakeCallSlots(buckets: { user: string; max: number }[], count = 1, now = Date.now()): boolean {
+  const day = osloDay(now);
+  return buckets.every((b) => usedToday(b.user, day) + count <= b.max);
+}
+
+function usedToday(user: string, day: string): number {
+  const d = daily.get(user);
+  return d && d.day === day ? d.n : 0;
 }
 
 export function resetLimits() { daily.clear(); }
 
-/** Drop finished calls after 30 min and old tasks after 2 h. */
+/** Drop finished calls after 30 min, old tasks after 2 h and call counters from earlier days. */
 export function purge(now = Date.now()) {
+  const today = osloDay(now);
+  for (const [user, d] of daily) if (d.day !== today) daily.delete(user);
   for (const [id, c] of calls) if (c.isEnded && now - endedAt(c) > 30 * 60_000) calls.delete(id);
   for (const [id, t] of tasks) if (now - t.createdAt > 2 * 3600_000) tasks.delete(id);
 }
